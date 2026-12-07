@@ -1,0 +1,42 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Pet {
+  id           Int                   @id @default(autoincrement())
+  nama         String                @db.VarChar(50)
+  jenis        String                @db.VarChar(30)
+  ras          String                @default("") @db.VarChar(60)
+  jenisKelamin String                @default("Jantan")
+  umur         Int
+  lokasi       String                @default("Shelter PawHome") @db.VarChar(80)
+  deskripsi    String                @default("") @db.VarChar(250)
+  sifat        String[]
+  sudahSteril  Boolean               @default(false)
+  status       String                @default("Siap Dijemput")
+  tanggalMasuk String
+  createdAt    DateTime              @default(now())
+  updatedAt    DateTime              @updatedAt
+  applications AdoptionApplication[]
+}
+
+model AdoptionApplication {
+  id         Int      @id @default(autoincrement())
+  petId      Int?
+  petName    String   @db.VarChar(50)
+  nama       String   @db.VarChar(100)
+  email      String   @db.VarChar(254)
+  telepon    String   @db.VarChar(20)
+  tipeHunian String   @db.VarChar(30)
+  pengalaman String   @db.VarChar(40)
+  alasan     String   @db.VarChar(2000)
+  status     String   @default("Menunggu Review") @db.VarChar(30)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+  pet        Pet?     @relation(fields: [petId], references: [id], onDelete: SetNull)
+}

@@ -1,105 +1,154 @@
+
 import {
   ConflictException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { PrismaService } from '../prisma/prisma.service.js';
 import { CreatePetDto } from './dto/create-pet.dto.js';
 import { QueryPetDto } from './dto/query-pet.dto.js';
 import { UpdatePetDto } from './dto/update-pet.dto.js';
-import type { Pet } from './entities/pet.entity.js';
-import { SEED_PETS } from './pets.seed.js';
 
 @Injectable()
 export class PetsService {
-  // Penyimpanan sementara di memori (data hilang saat server restart).
-  private pets: Pet[] = structuredClone(SEED_PETS);
-  private nextId = SEED_PETS.reduce((max, pet) => Math.max(max, pet.id), 0) + 1;
+  constructor(private readonly prisma: PrismaService) {}
 
-  create(dto: CreatePetDto): Pet {
-    this.assertNotDuplicate(dto.nama, dto.jenis, dto.ras ?? '');
+  async create(dto: CreatePetDto) {
+    await this.assertNotDuplicate(dto.nama, dto.jenis, dto.ras ?? '');
 
-    const now = new Date().toISOString();
-    const pet: Pet = {
-      id: this.nextId++,
-      nama: dto.nama,
-      jenis: dto.jenis,
-      ras: dto.ras ?? '',
-      jenisKelamin: dto.jenisKelamin ?? 'Jantan',
-      umur: dto.umur,
-      lokasi: dto.lokasi ?? 'Shelter PawHome',
-      deskripsi: dto.deskripsi ?? '',
-      sifat: dto.sifat ?? [],
-      sudahSteril: dto.sudahSteril ?? false,
-      status: dto.status ?? 'Siap Dijemput',
-      tanggalMasuk: dto.tanggalMasuk ?? now.slice(0, 10),
-      createdAt: now,
-      updatedAt: now,
-    };
-
-    this.pets.push(pet);
-    return pet;
-  }
-
-  findAll(query: QueryPetDto = {}): Pet[] {
-    const jenis = query.jenis?.trim().toLowerCase();
-    const q = query.q?.trim().toLowerCase();
-
-    return this.pets.filter((pet) => {
-      if (jenis && !pet.jenis.toLowerCase().includes(jenis)) return false;
-      if (q) {
-        const haystack = [pet.nama, pet.ras, pet.lokasi, pet.deskripsi, ...pet.sifat]
-          .join(' ')
-          .toLowerCase();
-        if (!haystack.includes(q)) return false;
-      }
-      return true;
+    return this.prisma.pet.create({
+      data: {
+        nama: dto.nama,
+        jenis: dto.jenis,
+        ras: dto.ras ?? '',
+        jenisKelamin: dto.jenisKelamin ?? 'Jantan',
+        umur: dto.umur,
+        lokasi: dto.lokasi ?? 'Shelter PawHome',
+        deskripsi: dto.deskripsi ?? '',
+        sifat: dto.sifat ?? [],
+        sudahSteril: dto.sudahSteril ?? false,
+        status: dto.status ?? 'Siap Dijemput',
+        tanggalMasuk:
+          dto.tanggalMasuk ?? new Date().toISOString().slice(0, 10),
+      },
     });
   }
 
-  findOne(id: number): Pet {
-    const pet = this.pets.find((item) => item.id === id);
+  async findAll(query: QueryPetDto = {}) {
+    const jenis = query.jenis?.trim();
+    const q = query.q?.trim();
+    const traitMatches = q
+      ? await this.prisma.$queryRaw<Array<{ id: number }>>`
+          SELECT "id" FROM "Pet"
+          WHERE EXISTS (
+            SELECT 1
+            FROM unnest("sifat") AS trait(value)
+            WHERE trait.value ILIKE ${`%${q}%`}
+          )
+        `
+      : [];
+
+    return this.prisma.pet.findMany({
+      where: {
+        ...(jenis
+          ? {
+              jenis: {
+                contains: jenis,
+                mode: 'insensitive',
+              },
+            }
+          : {}),
+        ...(q
+          ? {
+              OR: [
+                { nama: { contains: q, mode: 'insensitive' } },
+                { ras: { contains: q, mode: 'insensitive' } },
+                { lokasi: { contains: q, mode: 'insensitive' } },
+                { deskripsi: { contains: q, mode: 'insensitive' } },
+                ...(traitMatches.length
+                  ? [{ id: { in: traitMatches.map(({ id }) => id) } }]
+                  : []),
+              ],
+            }
+          : {}),
+      },
+      orderBy: { id: 'asc' },
+    });
+  }
+
+  async findOne(id: number) {
+    const pet = await this.prisma.pet.findUnique({
+      where: { id },
+    });
+
     if (!pet) {
-      throw new NotFoundException(`Hewan dengan id ${id} tidak ditemukan`);
+      throw new NotFoundException(
+        `Hewan dengan id ${id} tidak ditemukan`,
+      );
     }
+
     return pet;
   }
 
-  update(id: number, dto: UpdatePetDto): Pet {
-    const pet = this.findOne(id);
+  async update(id: number, dto: UpdatePetDto) {
+    const pet = await this.findOne(id);
 
-    this.assertNotDuplicate(
+    await this.assertNotDuplicate(
       dto.nama ?? pet.nama,
       dto.jenis ?? pet.jenis,
       dto.ras ?? pet.ras,
       id,
     );
 
-    // Hanya field yang benar-benar dikirim yang menimpa data lama.
-    for (const [key, value] of Object.entries(dto)) {
-      if (value !== undefined) {
-        (pet as unknown as Record<string, unknown>)[key] = value;
-      }
-    }
-    pet.updatedAt = new Date().toISOString();
-    return pet;
+    const data: Prisma.PetUpdateInput = {};
+
+    if (dto.nama !== undefined) data.nama = dto.nama;
+    if (dto.jenis !== undefined) data.jenis = dto.jenis;
+    if (dto.ras !== undefined) data.ras = dto.ras;
+    if (dto.jenisKelamin !== undefined)
+      data.jenisKelamin = dto.jenisKelamin;
+    if (dto.umur !== undefined) data.umur = dto.umur;
+    if (dto.lokasi !== undefined) data.lokasi = dto.lokasi;
+    if (dto.deskripsi !== undefined) data.deskripsi = dto.deskripsi;
+    if (dto.sifat !== undefined) data.sifat = dto.sifat;
+    if (dto.sudahSteril !== undefined)
+      data.sudahSteril = dto.sudahSteril;
+    if (dto.status !== undefined) data.status = dto.status;
+    if (dto.tanggalMasuk !== undefined)
+      data.tanggalMasuk = dto.tanggalMasuk;
+
+    return this.prisma.pet.update({
+      where: { id },
+      data,
+    });
   }
 
-  remove(id: number): Pet {
-    const pet = this.findOne(id);
-    this.pets = this.pets.filter((item) => item.id !== id);
-    return pet;
+  async remove(id: number) {
+    await this.findOne(id);
+
+    return this.prisma.pet.delete({
+      where: { id },
+    });
   }
 
-  /** Dua hewan dianggap duplikat jika nama, jenis, dan ras-nya sama (tanpa membedakan huruf besar/kecil). */
-  private assertNotDuplicate(nama: string, jenis: string, ras: string, ignoreId?: number) {
-    const norm = (value: string) => value.trim().toLowerCase();
-    const duplicate = this.pets.find(
-      (item) =>
-        item.id !== ignoreId &&
-        norm(item.nama) === norm(nama) &&
-        norm(item.jenis) === norm(jenis) &&
-        norm(item.ras) === norm(ras),
-    );
+  private async assertNotDuplicate(
+    nama: string,
+    jenis: string,
+    ras: string,
+    ignoreId?: number,
+  ) {
+    const duplicate = await this.prisma.pet.findFirst({
+      where: {
+        ...(ignoreId !== undefined
+          ? { id: { not: ignoreId } }
+          : {}),
+        nama: { equals: nama.trim(), mode: 'insensitive' },
+        jenis: { equals: jenis.trim(), mode: 'insensitive' },
+        ras: { equals: ras.trim(), mode: 'insensitive' },
+      },
+    });
+
     if (duplicate) {
       throw new ConflictException(
         `Hewan bernama "${nama}" (${jenis}) sudah terdaftar dengan id ${duplicate.id}`,
